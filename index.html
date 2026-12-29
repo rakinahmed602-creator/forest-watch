@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Forest Watch</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    #map { height: 100vh; }
+    body { margin: 0; font-family: Arial, sans-serif; }
+    .panel { background: white; padding: 12px; border-radius: 8px; width: 260px;
+             box-shadow: 0 2px 8px rgba(0,0,0,0.3); font-size: 13px;
+             max-height: calc(100vh - 40px); overflow-y: auto; }
+    .panel h3 { margin: 0 0 6px; }
+    .panel h4 { margin: 0 0 6px; font-size: 14px; }
+    .panel select { width: 100%; padding: 5px; margin-bottom: 8px; font-size: 13px; }
+    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0; }
+    .stat { background: #f4f4f4; border-radius: 6px; padding: 6px; }
+    .stat b { display: block; font-size: 18px; color: #d32f2f; }
+    .co2 { grid-column: span 2; }
+    .co2 b { color: #6a1b9a; }
+    .small { color: #666; font-size: 11px; }
+    .slider { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+    .slider input { flex: 1; }
+    .btn { display: block; margin-top: 12px; padding: 8px; text-align: center; background: #d32f2f;
+           color: white !important; border-radius: 6px; text-decoration: none; font-weight: bold;
+           border: none; width: 100%; font-size: 13px; cursor: pointer; box-sizing: border-box; }
+    .btn:hover { background: #b71c1c; }
+    .btn:disabled { background: #bbb; cursor: not-allowed; }
+    .btn.green { background: #2e7d32; }
+    .btn.green:hover { background: #1b5e20; }
+    .btn.outline { background: white; color: #2e7d32 !important; border: 2px solid #2e7d32; }
+    .note { margin-top: 10px; padding-top: 8px; border-top: 1px solid #ddd; color: #666; font-size: 11px; }
+
+    /* ---- live analysis section ---- */
+    .live { margin-top: 12px; padding-top: 10px; border-top: 2px solid #2e7d32; }
+    .status { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-bottom: 6px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #999; flex: none; }
+    .dot.waking { background: #f9a825; animation: pulse 1s infinite; }
+    .dot.ready { background: #2e7d32; }
+    .dot.down { background: #d32f2f; }
+    @keyframes pulse { 50% { opacity: 0.3; } }
+    .msg { margin-top: 8px; padding: 8px; border-radius: 6px; background: #f1f8e9; font-size: 12px; display: none; }
+    .msg.error { background: #ffebee; color: #b71c1c; }
+    .msg.busy { background: #fff8e1; }
+    .tag { display: inline-block; font-size: 11px; padding: 2px 6px; border-radius: 10px;
+           background: #e8f5e9; color: #2e7d32; margin-bottom: 4px; }
+    .tag.example { background: #fff3e0; color: #e65100; }
+    .drawing { cursor: crosshair !important; }
+    .size-label { background: rgba(0,0,0,0.75); color: white; border: none; font-weight: bold;
+                  box-shadow: none; padding: 2px 6px; }
+    .size-label.too-big { background: #d32f2f; }
+    .size-label::before { display: none; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    // ---- Live AI server (FastAPI on Render) ----
+    const API = 'https://forest-watch-api.onrender.com';
+    const MAX_KM = 5, MIN_KM = 0.5;
+
+    // ---- The study areas (bounds printed by Colab) ----
+    const AREAS = {
+      sarawak: {
+        label: 'Tatau, Sarawak (Malaysia)',
+        bounds: [[2.851234, 112.693052], [2.923507, 112.765472]]
+      },
+      kalimantan: {
+        label: 'Ketapang, W. Kalimantan (Indonesia)',
+        bounds: [[-1.776059, 110.704196], [-1.703943, 110.775863]]
+      }
+    };
+
+    const map = L.map('map');
+
+    const streets = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap'
+    });
+    const satellite = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      attribution: 'Imagery &copy; Esri'
+    }).addTo(map);
+
+    const layers = L.control.layers({ 'Satellite': satellite, 'Streets': streets }, {}).addTo(map);
+
+    // ---- Info panel ----
+    const panel = L.control({ position: 'topleft' });
+    panel.onAdd = function () {
+      const div = L.DomUtil.create('div', 'panel');
+      div.innerHTML = `
+        <h3>Forest Watch</h3>
+        <select id="area">
+          <option value="sarawak">${AREAS.sarawak.label}</option>
+          <option value="kalimantan">${AREAS.kalimantan.label}</option>
+        </select>
+        <span class="tag example" id="mode">Example result</span>
+        <div class="small">Forest cleared 2019 → 2024, detected by AI</div>
+        <div class="stats">
+          <div class="stat"><b id="count">...</b>cleared areas</div>
+          <div class="stat"><b id="hectares">...</b>hectares</div>
+          <div class="stat co2"><b id="co2">...</b>tonnes CO₂ released
+            <div class="small" id="co2range"></div></div>
+        </div>
+        <div class="small" id="extra"></div>
+        <div class="slider" id="sliderRow">
+          2019 <input id="fade" type="range" min="0" max="100" value="0"> 2024
+        </div>
+        <a class="btn" id="download" href="#" download>Download cleared areas</a>
+
+        <div class="live">
+          <h4>🔍 Analyse your own area</h4>
+          <div class="status"><span class="dot" id="dot"></span><span id="statusText">Checking AI server...</span></div>
+          <div class="small">Draw a box anywhere in the tropics (up to ${MAX_KM} × ${MAX_KM} km).
+            The AI downloads Sentinel-2 images for 2019 and 2024 and finds cleared forest.</div>
+          <button class="btn outline" id="drawBtn">▭ Draw a box</button>
+          <button class="btn green" id="runBtn" disabled>Run AI on this box</button>
+          <div class="msg" id="msg"></div>
+        </div>
+
+        <div class="note">
+          Model: team of 3 U-Nets on Sentinel-2 (10 m).
+          IoU 0.42 (Sarawak, held-out) · 0.48 (Kalimantan, never seen in training).<br>
+          CO₂ = NASA GEDI forest biomass × 0.47 carbon × 3.67.
+          Above-ground trees only, so a lower estimate.
+        </div>`;
+      L.DomEvent.disableClickPropagation(div);
+      L.DomEvent.disableScrollPropagation(div);
+      return div;
+    };
+    panel.addTo(map);
+
+    const $ = id => document.getElementById(id);
+    const fade = $('fade');
+    const fmt = n => Math.round(n).toLocaleString();
+
+    function popupHtml(p) {
+      let html = `<b>Cleared area</b><br>${p.area_ha} ha`;
+      if (p.co2_t != null) {
+        html += `<br>≈ <b>${fmt(p.co2_t)} t CO₂</b><br>` +
+                `<span class="small">range ${fmt(p.co2_low)} – ${fmt(p.co2_high)} t</span>`;
+      }
+      return html;
+    }
+
+    function showTotals(n, ha, co2, lo, hi) {
+      $('count').textContent = n;
+      $('hectares').textContent = fmt(ha);
+      $('co2').textContent = co2 == null ? 'n/a' : fmt(co2);
+      $('co2range').textContent = co2 == null ? 'no NASA biomass data here' : `range ${fmt(lo)} – ${fmt(hi)}`;
+    }
+
+    // =========================================================
+    //  PART 1 - the two example areas (instant, from files)
+    // =========================================================
+    let before, after, box, cleared, currentKey;
+
+    function showArea(key) {
+      currentKey = key;
+      const A = AREAS[key];
+      [before, after, box, cleared].forEach(l => {
+        if (l) { map.removeLayer(l); layers.removeLayer(l); }
+      });
+      cleared = null;
+
+      $('mode').textContent = 'Example result';
+      $('mode').className = 'tag example';
+      $('extra').textContent = '';
+      $('sliderRow').style.display = 'flex';
+
+      before = L.imageOverlay(`${key}_2019.png`, A.bounds).addTo(map);
+      after = L.imageOverlay(`${key}_2024.png`, A.bounds, { opacity: fade.value / 100 }).addTo(map);
+      box = L.rectangle(A.bounds, { color: 'yellow', weight: 2, fill: false, interactive: false }).addTo(map);
+      layers.addOverlay(before, 'Sentinel-2 2019');
+      layers.addOverlay(after, 'Sentinel-2 2024');
+      map.fitBounds(A.bounds);
+      $('download').href = `cleared_${key}.geojson`;
+      $('download').download = `cleared_${key}.geojson`;
+
+      fetch(`cleared_${key}.geojson`)
+        .then(response => response.json())
+        .then(data => {
+          if (key !== currentKey) return;    // user already switched to another area
+          cleared = L.geoJSON(data, {
+            style: { color: 'red', weight: 2, fillOpacity: 0.3 },
+            onEachFeature: (feature, layer) => layer.bindPopup(popupHtml(feature.properties))
+          }).addTo(map);
+          layers.addOverlay(cleared, 'Predicted cleared areas');
+
+          let ha = 0, co2 = 0, lo = 0, hi = 0;
+          data.features.forEach(f => {
+            ha += f.properties.area_ha; co2 += f.properties.co2_t;
+            lo += f.properties.co2_low; hi += f.properties.co2_high;
+          });
+          showTotals(data.features.length, ha, co2, lo, hi);
+        });
+    }
+
+    fade.addEventListener('input', e => { if (after) after.setOpacity(e.target.value / 100); });
+    $('area').addEventListener('change', e => showArea(e.target.value));
+
+    // =========================================================
+    //  PART 2 - wake up the live AI server
+    //  (the free server sleeps after 15 min and needs ~1 min to start)
+    // =========================================================
+    let serverReady = false;
+
+    function setStatus(state, text) {
+      $('dot').className = 'dot ' + state;
+      $('statusText').textContent = text;
+    }
+
+    async function wakeServer() {
+      const start = Date.now();
+      setStatus('waking', 'Waking up the AI server...');
+      while (Date.now() - start < 180000) {               // try for up to 3 minutes
+        try {
+          const r = await fetch(API + '/', { cache: 'no-store' });
+          if (r.ok) {
+            serverReady = true;
+            setStatus('ready', 'AI server ready');
+            updateRunButton();
+            return;
+          }
+        } catch (e) { /* still asleep - try again */ }
+        const s = Math.round((Date.now() - start) / 1000);
+        setStatus('waking', `Waking up the AI server... ${s}s (free server, up to ~1 min)`);
+        await new Promise(res => setTimeout(res, 5000));
+      }
+      setStatus('down', 'AI server not responding. Please refresh later.');
+    }
+
+    // =========================================================
+    //  PART 3 - draw a box (press "Draw a box", then drag on the map)
+    // =========================================================
+    let drawing = false, startLL = null, userBox = null, sizeTip = null, liveLayer = null;
+
+    function boxKm(b) {
+      const cy = (b.getNorth() + b.getSouth()) / 2;
+      return [(b.getEast() - b.getWest()) * 111.32 * Math.cos(cy * Math.PI / 180),
+              (b.getNorth() - b.getSouth()) * 110.57];
+    }
+    function boxOk(b) {
+      const [w, h] = boxKm(b);
+      return w <= MAX_KM + 0.3 && h <= MAX_KM + 0.3 && w >= MIN_KM && h >= MIN_KM;
+    }
+    function updateRunButton() {
+      $('runBtn').disabled = !(serverReady && userBox && boxOk(userBox.getBounds()) && !running);
+    }
+
+    function startDrawing() {
+      drawing = true;
+      map.dragging.disable();
+      map.getContainer().classList.add('drawing');
+      $('drawBtn').textContent = 'Drag on the map...';
+      showMsg('', 'Click and drag on the map to draw your box.');
+    }
+    function stopDrawing() {
+      drawing = false;
+      map.dragging.enable();
+      map.getContainer().classList.remove('drawing');
+      $('drawBtn').textContent = '▭ Draw a new box';
+    }
+
+    $('drawBtn').addEventListener('click', () => drawing ? stopDrawing() : startDrawing());
+
+    map.on('mousedown', e => {
+      if (!drawing) return;
+      startLL = e.latlng;
+      if (userBox) map.removeLayer(userBox);
+      userBox = L.rectangle([startLL, startLL], { color: '#00e676', weight: 2, fillOpacity: 0.08 }).addTo(map);
+    });
+
+    map.on('mousemove', e => {
+      if (!drawing || !startLL) return;
+      const b = L.latLngBounds(startLL, e.latlng);
+      userBox.setBounds(b);
+      const [w, h] = boxKm(b);
+      const ok = boxOk(b);
+      userBox.setStyle({ color: ok ? '#00e676' : '#ff1744' });
+      const text = `${w.toFixed(1)} × ${h.toFixed(1)} km` + (ok ? '' : (w < MIN_KM || h < MIN_KM ? ' (too small)' : ` (max ${MAX_KM} km)`));
+      if (!sizeTip) sizeTip = L.tooltip({ permanent: true, direction: 'right', className: 'size-label', offset: [12, 0] });
+      sizeTip.setLatLng(e.latlng).setContent(text);
+      sizeTip.getElement && sizeTip.getElement() && sizeTip.getElement().classList.toggle('too-big', !ok);
+      if (!map.hasLayer(sizeTip)) sizeTip.addTo(map);
+    });
+
+    map.on('mouseup', e => {
+      if (!drawing || !startLL) return;
+      startLL = null;
+      stopDrawing();
+      if (sizeTip) { map.removeLayer(sizeTip); sizeTip = null; }
+      const b = userBox.getBounds();
+      const [w, h] = boxKm(b);
+      if (boxOk(b)) {
+        showMsg('', `Box: ${w.toFixed(1)} × ${h.toFixed(1)} km. Press <b>Run AI on this box</b>.`);
+      } else if (w < MIN_KM || h < MIN_KM) {
+        showMsg('error', `That box is too small (${w.toFixed(1)} × ${h.toFixed(1)} km). Draw at least ${MIN_KM} × ${MIN_KM} km.`);
+      } else {
+        showMsg('error', `That box is ${w.toFixed(1)} × ${h.toFixed(1)} km. Please draw one up to ${MAX_KM} × ${MAX_KM} km (zoom in first).`);
+      }
+      updateRunButton();
+    });
+
+    // =========================================================
+    //  PART 4 - send the box to the AI and show the result
+    // =========================================================
+    let running = false;
+    const STEPS = [
+      [0, 'Downloading Sentinel-2 images for 2019 and 2024...'],
+      [12, 'Removing clouds and building yearly images...'],
+      [22, 'Running the 3 U-Net models...'],
+      [35, 'Comparing with the Hansen global forest map...'],
+      [45, 'Estimating CO₂ from NASA GEDI biomass...'],
+      [55, 'Almost done...']
+    ];
+
+    function showMsg(kind, html) {
+      const m = $('msg');
+      m.className = 'msg ' + kind;
+      m.innerHTML = html;
+      m.style.display = html ? 'block' : 'none';
+    }
+
+    $('runBtn').addEventListener('click', async () => {
+      const b = userBox.getBounds();
+      running = true;
+      updateRunButton();
+      $('drawBtn').disabled = true;
+
+      const t0 = Date.now();
+      const timer = setInterval(() => {
+        const s = Math.round((Date.now() - t0) / 1000);
+        const step = STEPS.filter(x => s >= x[0]).pop()[1];
+        showMsg('busy', `⏳ ${step}<br><span class="small">${s}s · usually 30-60 seconds</span>`);
+      }, 500);
+
+      try {
+        const r = await fetch(API + '/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() })
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || `Server error (${r.status})`);
+        showLiveResult(data, b);
+      } catch (err) {
+        const text = err.message === 'Failed to fetch'
+          ? 'Could not reach the AI server. It may be restarting, please try again in a minute.'
+          : err.message;
+        showMsg('error', '⚠️ ' + text);
+      } finally {
+        clearInterval(timer);
+        running = false;
+        $('drawBtn').disabled = false;
+        updateRunButton();
+      }
+    });
+
+    function showLiveResult(data, b) {
+      const s = data.stats;
+      if (liveLayer) { map.removeLayer(liveLayer); layers.removeLayer(liveLayer); }
+      liveLayer = L.geoJSON(data.geojson, {
+        style: { color: '#ff9100', weight: 2, fillOpacity: 0.35 },
+        onEachFeature: (feature, layer) => layer.bindPopup(popupHtml(feature.properties))
+      }).addTo(map);
+      layers.addOverlay(liveLayer, 'Your area: cleared (AI)');
+      map.fitBounds(b);
+
+      $('mode').textContent = 'Your area · live AI result';
+      $('mode').className = 'tag';
+      $('sliderRow').style.display = 'none';
+      const range = s.co2_range_t || [0, 0];
+      showTotals(s.cleared_areas, s.cleared_ha, s.co2_t, range[0], range[1]);
+
+      const a = s.hansen_agreement;
+      $('extra').innerHTML =
+        `${s.cleared_pct}% of the box cleared · ${s.cloud_gap_pct}% cloud gaps<br>` +
+        `Agreement with Hansen map: IoU ${a.iou} · recall ${a.recall}<br>` +
+        `Done in ${s.seconds} s`;
+
+      const blob = new Blob([JSON.stringify(data.geojson)], { type: 'application/geo+json' });
+      $('download').href = URL.createObjectURL(blob);
+      $('download').download = 'cleared_my_area.geojson';
+
+      showMsg('', s.cleared_areas
+        ? `✅ Found <b>${s.cleared_areas}</b> cleared areas (${fmt(s.cleared_ha)} ha). Click an orange shape for details.`
+        : '✅ No forest clearing found in this box between 2019 and 2024.');
+    }
+
+    showArea('sarawak');
+    wakeServer();
+  </script>
+</body>
+</html>
