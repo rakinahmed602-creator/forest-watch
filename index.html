@@ -25,7 +25,7 @@
            color: white !important; border-radius: 6px; text-decoration: none; font-weight: bold;
            border: none; width: 100%; font-size: 13px; cursor: pointer; box-sizing: border-box; }
     .btn:hover { background: #b71c1c; }
-    .btn:disabled { background: #bbb; cursor: not-allowed; }
+    .btn:disabled, .btn.green:disabled { background: #bbb; cursor: not-allowed; }
     .btn.green { background: #2e7d32; }
     .btn.green:hover { background: #1b5e20; }
     .btn.outline { background: white; color: #2e7d32 !important; border: 2px solid #2e7d32; }
@@ -46,6 +46,7 @@
            background: #e8f5e9; color: #2e7d32; margin-bottom: 4px; }
     .tag.example { background: #fff3e0; color: #e65100; }
     .drawing { cursor: crosshair !important; }
+    body.no-select { user-select: none; -webkit-user-select: none; }
     .size-label { background: rgba(0,0,0,0.75); color: white; border: none; font-weight: bold;
                   box-shadow: none; padding: 2px 6px; }
     .size-label.too-big { background: #d32f2f; }
@@ -214,20 +215,28 @@
     async function wakeServer() {
       const start = Date.now();
       setStatus('waking', 'Waking up the AI server...');
+      const tick = setInterval(() => {                     // keep the counter moving
+        if (serverReady) return clearInterval(tick);
+        const s = Math.round((Date.now() - start) / 1000);
+        setStatus('waking', `Waking up the AI server... ${s}s (free server, up to ~1 min)`);
+      }, 1000);
       while (Date.now() - start < 180000) {               // try for up to 3 minutes
         try {
-          const r = await fetch(API + '/', { cache: 'no-store' });
+          const ctrl = new AbortController();
+          const stop = setTimeout(() => ctrl.abort(), 20000); // one try = max 20 s
+          const r = await fetch(API + '/', { cache: 'no-store', signal: ctrl.signal });
+          clearTimeout(stop);
           if (r.ok) {
             serverReady = true;
+            clearInterval(tick);
             setStatus('ready', 'AI server ready');
             updateRunButton();
             return;
           }
         } catch (e) { /* still asleep - try again */ }
-        const s = Math.round((Date.now() - start) / 1000);
-        setStatus('waking', `Waking up the AI server... ${s}s (free server, up to ~1 min)`);
-        await new Promise(res => setTimeout(res, 5000));
+        await new Promise(res => setTimeout(res, 3000));
       }
+      clearInterval(tick);
       setStatus('down', 'AI server not responding. Please refresh later.');
     }
 
@@ -253,6 +262,7 @@
       drawing = true;
       map.dragging.disable();
       map.getContainer().classList.add('drawing');
+      document.body.classList.add('no-select');
       $('drawBtn').textContent = 'Drag on the map...';
       showMsg('', 'Click and drag on the map to draw your box.');
     }
@@ -260,6 +270,7 @@
       drawing = false;
       map.dragging.enable();
       map.getContainer().classList.remove('drawing');
+      document.body.classList.remove('no-select');
       $('drawBtn').textContent = '▭ Draw a new box';
     }
 
@@ -267,6 +278,7 @@
 
     map.on('mousedown', e => {
       if (!drawing) return;
+      e.originalEvent.preventDefault();
       startLL = e.latlng;
       if (userBox) map.removeLayer(userBox);
       userBox = L.rectangle([startLL, startLL], { color: '#00e676', weight: 2, fillOpacity: 0.08 }).addTo(map);
@@ -366,7 +378,9 @@
         onEachFeature: (feature, layer) => layer.bindPopup(popupHtml(feature.properties))
       }).addTo(map);
       layers.addOverlay(liveLayer, 'Your area: cleared (AI)');
-      map.fitBounds(b);
+      // leave room for the panel on the left (on wide screens)
+      const wide = map.getSize().x > 700;
+      map.fitBounds(b, { paddingTopLeft: [wide ? 300 : 20, 20], paddingBottomRight: [20, 20] });
 
       $('mode').textContent = 'Your area · live AI result';
       $('mode').className = 'tag';
