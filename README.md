@@ -2,7 +2,7 @@
 
 **Forest Watch finds forest that was cleared between 2019 and 2024 in free Sentinel-2 satellite images, then estimates how much CO₂ was released.** It runs as a live website: draw a box anywhere in the tropics, and a deep-learning model analyses that area in about a minute.
 
-### 👉 [Try the live map](https://rakinahmed602-creator.github.io/forest-watch/) · [Server code (FastAPI + Docker)](https://github.com/rakinahmed602-creator/forest-watch-api)
+### 👉 [Try the live map](https://rakinahmed602-creator.github.io/forest-watch/) · [Training notebook](forest_watch_training.ipynb) · [Server code (FastAPI + Docker)](https://github.com/rakinahmed602-creator/forest-watch-api)
 
 | Sentinel-2, 2019 | Sentinel-2, 2024 |
 |---|---|
@@ -56,6 +56,8 @@ Sentinel-2 2024 ─┘                                                         �
 3. **Labels:** Hansen forest loss for 2020–2024. Plantation areas where the labels are very fragmented (noisy) were removed from training.
 4. **Model:** U-Net in PyTorch, trained with BCE + Dice loss. Three copies trained with different seeds are averaged, which makes results steadier.
 5. **CO₂:** cleared hectares × forest biomass × 0.47 (carbon fraction) × 44/12 (carbon → CO₂). Biomass comes from NASA GEDI L4B, using nearby intact forest.
+
+All of these steps, plus the evaluation and the radar experiment, are in the [training notebook](forest_watch_training.ipynb) (Google Colab, PyTorch, Earth Engine).
 
 ## Experiment: does radar help?
 
